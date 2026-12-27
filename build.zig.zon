@@ -1,0 +1,12 @@
+.{
+    .name = .defmt,
+    .version = "0.0.1",
+    .fingerprint = 0x6d0936fc18fb6b82,
+    .paths = .{
+        "LICENSE",
+        "README.md",
+        "build.zig.zon",
+        "build.zig",
+        "src",
+    },
+}
