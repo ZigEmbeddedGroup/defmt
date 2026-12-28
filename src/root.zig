@@ -1,10 +1,66 @@
 pub const Printer = @import("Printer.zig");
 
-const section = struct {
-    const name = config.section_name;
+const section = switch (builtin.object_format) {
+    .elf => struct {
+        const name = config.section_name;
+        const start = @extern(*const anyopaque, .{ .name = "__start_" ++ config.section_name });
+        const end = @extern(*const anyopaque, .{ .name = "__end_" ++ config.section_name });
+    },
+    .macho => struct {
+        const name = "__TEXT," ++ config.section_name;
+        const start = @extern(*const anyopaque, .{ .name = "\x01section$start$__TEXT$" ++ config.section_name });
+        const end = @extern(*const anyopaque, .{ .name = "\x01section$end$__TEXT$" ++ config.section_name });
+    },
+    .coff => struct {
+        var start_sym: u8 = 0;
+        var end_sym: u8 = 0;
 
-    const start = @extern(*anyopaque, .{ .name = config.section_marker_start });
-    const end = @extern(*anyopaque, .{ .name = config.section_marker_end });
+        const name = config.section_name ++ "$M";
+        const start: *const anyopaque = @ptrCast(&start_sym);
+        const end: *const anyopaque = @ptrCast(&end_sym);
+
+        comptime {
+            @export(&start_sym, .{
+                .name = "__start___" ++ config.section_name,
+                .section = config.section_name ++ "$A",
+            });
+
+            @export(&end_sym, .{
+                .name = "__stop___" ++ config.section_name,
+                .section = config.section_name ++ "$Z",
+            });
+        }
+    },
+    else => unreachable,
+};
+
+const sctn = struct {
+    const ofmt = builtin.object_format;
+    const name = switch (ofmt) {
+        .macho => "__TEXT," ++ config.section_name,
+        .elf => config.section_name,
+        .coff => config.section_name ++ "$M",
+        else => unreachable,
+    };
+
+    const marker_name_start = switch (ofmt) {
+        .macho => "\x01section$start$__TEXT$" ++ config.section_name,
+        .elf => config.section_marker_start,
+        .coff => "__start___" ++ config.section_name ++ "$A",
+        else => unreachable,
+    };
+
+    const marker_name_end = switch (ofmt) {
+        .macho => "\x01section$end$__TEXT$" ++ config.section_name,
+        .elf => config.section_marker_end,
+        // TODO: might have to change things up, it looks like the suffixes go
+        // on the section name that the start/symbol go into
+        .coff => "__stop___" ++ config.section_name ++ "$Z",
+        else => unreachable,
+    };
+
+    const start = @extern(*anyopaque, .{ .name = marker_name_start });
+    const end = @extern(*anyopaque, .{ .name = marker_name_end });
 };
 
 fn tokenize(comptime fmt: []const u8) []const Tokenizer.Token {
@@ -899,6 +955,7 @@ test {
 }
 
 const config = @import("config");
+const builtin = @import("builtin");
 
 const std = @import("std");
 const assert = std.debug.assert;
