@@ -7,7 +7,7 @@ pub fn main(init: std.process.Init) !void {
     const file = try std.Io.Dir.cwd().openFile(io, args[1], .{});
     defer file.close(io);
 
-    const lookup = try defmt.lookup_from_elf_file(aa, io, file);
+    const lookup = try defmt.lookup_from_file(aa, io, file);
     var child = try std.process.spawn(io, .{
         .argv = &.{args[1]},
         .stderr = .pipe,

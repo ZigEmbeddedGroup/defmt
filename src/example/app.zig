@@ -2,7 +2,12 @@ pub const std_options: std.Options = .{ .logFn = log_fn };
 
 var stderr: std.Io.File.Writer = undefined;
 
-fn log_fn(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime fmt: []const u8, args: anytype) void {
+fn log_fn(
+    comptime level: std.log.Level,
+    comptime scope: @EnumLiteral(),
+    comptime fmt: []const u8,
+    args: anytype,
+) void {
     defmt.log(&stderr.interface, level, scope, fmt, args) catch unreachable;
     stderr.interface.flush() catch unreachable;
 }

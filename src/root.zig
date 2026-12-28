@@ -225,8 +225,8 @@ fn lookup_from_elf(
         }
     } else return error.NoStartSym;
 
-    var lookup: std.ArrayList(PrintInfo) = .empty;
-    defer lookup.deinit(aa);
+    var collector: PrintInfoCollector = .empty;
+    defer collector.deinit(aa);
 
     const start_sym = symtab[start_sym_idx.?];
     const start_idx = first_defmt_sym_idx orelse start_sym_idx.? + 1;
@@ -241,17 +241,15 @@ fn lookup_from_elf(
             .allocate = .alloc_always,
         });
 
-        const expected_id = lookup.items.len;
-        if (id != expected_id)
-            return error.UnexpectedId;
-
-        try lookup.append(aa, print_info);
+        try collector.add(aa, id, print_info);
     }
 
-    return lookup.toOwnedSlice(aa);
+    return collector.to_owned_slice(aa);
 }
 
-pub fn lookup_from_elf_file(arena: Allocator, io: std.Io, file: std.Io.File) ![]const PrintInfo {
+/// Works for any of the supported linking formats, will determine which it is
+/// at runtime.
+pub fn lookup_from_file(aa: Allocator, io: std.Io, file: std.Io.File) ![]const PrintInfo {
     const stat = try file.stat(io);
     var map: std.Io.File.MemoryMap = try .create(io, file, .{
         .len = stat.size,
@@ -263,14 +261,129 @@ pub fn lookup_from_elf_file(arena: Allocator, io: std.Io, file: std.Io.File) ![]
     defer map.destroy(io);
 
     const defmt_section_name: []const u8 = "microzig_defmt";
+
     const ident: *const std.elf.Ident = @ptrCast(map.memory.ptr);
-    std.log.info("ident: {}", .{ident});
-    return switch (ident.class) {
-        .NONE, _ => error.InvalidClass,
-        .@"64" => try lookup_from_elf(std.elf.Elf64, arena, map, defmt_section_name),
-        .@"32" => try lookup_from_elf(std.elf.Elf32, arena, map, defmt_section_name),
-    };
+    if (std.mem.eql(u8, &ident.magic, std.elf.MAGIC))
+        return switch (ident.class) {
+            .NONE, _ => error.InvalidClass,
+            .@"64" => try lookup_from_elf(std.elf.Elf64, aa, map, defmt_section_name),
+            .@"32" => try lookup_from_elf(std.elf.Elf32, aa, map, defmt_section_name),
+        };
+
+    const mach_header: *const std.macho.mach_header = @ptrCast(map.memory.ptr);
+    if (mach_header.magic == std.macho.MH_MAGIC_64)
+        return lookup_from_macho(aa, map, defmt_section_name);
+
+    return error.InvalidLinkFormat;
 }
+
+fn lookup_from_macho(aa: Allocator, map: std.Io.File.MemoryMap, defmt_section_name: []const u8) ![]const PrintInfo {
+    // counting starts from 1 in macho
+    var sect_count: usize = 1;
+    var section_start: ?u64 = null;
+    var section_idx: ?usize = null;
+    var string_table: ?[]const u8 = null;
+    var symbol_table: ?[]const std.macho.nlist_64 = null;
+
+    const header: *const std.macho.mach_header_64 = @ptrCast(map.memory.ptr);
+    const start = @sizeOf(std.macho.mach_header_64);
+    const end = start + header.sizeofcmds;
+    const lc_buffer = map.memory[start..end];
+    var it: std.macho.LoadCommandIterator = try .init(header, lc_buffer);
+    while (try it.next()) |command| {
+        switch (command.hdr.cmd) {
+            .SEGMENT_64 => blk: {
+                const segment = command.cast(std.macho.segment_command_64).?;
+                if (!std.mem.eql(u8, "__TEXT", segment.segName())) {
+                    sect_count += command.getSections().len;
+                    break :blk;
+                }
+
+                const sections = command.getSections();
+                for (sections) |sect| {
+                    defer sect_count += 1;
+                    if (!std.mem.eql(u8, defmt_section_name, sect.sectName()))
+                        continue;
+
+                    std.log.info("defmt section: {}", .{sect});
+                    std.log.info("defmt section idx: {}", .{sect_count});
+                    std.log.info("defmt section addr: 0x{X}", .{sect.addr});
+                    section_idx = sect_count;
+                    section_start = sect.addr;
+                    break;
+                }
+            },
+            .SYMTAB => {
+                const segment = command.cast(std.macho.symtab_command).?;
+                std.log.info("SYMTAB segment: {}", .{segment});
+                string_table = map.memory[segment.stroff .. segment.stroff + segment.strsize];
+                symbol_table = @ptrCast(@alignCast(map.memory[segment.symoff .. segment.symoff + (segment.nsyms * @sizeOf(std.macho.nlist_64))]));
+            },
+            else => {},
+        }
+    }
+
+    var collector: PrintInfoCollector = .empty;
+    defer collector.deinit(aa);
+
+    for (symbol_table.?) |sym| {
+        if (sym.n_type.bits.type != .sect)
+            continue;
+
+        if (sym.n_sect != section_idx)
+            continue;
+
+        if (!sym.n_type.bits.ext)
+            continue;
+
+        const id = sym.n_value - section_start.?;
+        const name: [*:0]const u8 = @ptrCast(string_table.?[sym.n_strx..].ptr);
+
+        const print_info = try std.json.parseFromSliceLeaky(PrintInfo, aa, std.mem.span(name), .{
+            .allocate = .alloc_always,
+        });
+
+        try collector.add(aa, id, print_info);
+    }
+
+    return collector.to_owned_slice(aa);
+}
+
+// This is to collect print infos in an unordered fashion, ensuring that ID
+// entries are contiguous by the end of the process. This way the printer has a
+// simple slice to index to by ID.
+const PrintInfoCollector = struct {
+    list: std.ArrayList(PrintInfo) = .empty,
+    mask: std.bit_set.Dynamic = .{},
+
+    pub const empty: PrintInfoCollector = .{};
+
+    pub fn deinit(c: *PrintInfoCollector, gpa: Allocator) void {
+        c.list.deinit(gpa);
+        c.mask.deinit(gpa);
+    }
+
+    pub fn add(c: *PrintInfoCollector, gpa: Allocator, id: usize, print_info: PrintInfo) !void {
+        if (id < c.mask.bit_length) {
+            if (c.mask.isSet(id))
+                return error.AlreadySet;
+        } else {
+            const new_len = id + 1;
+            try c.mask.resize(gpa, new_len, false);
+            try c.list.resize(gpa, new_len);
+        }
+
+        c.mask.set(id);
+        c.list.items[id] = print_info;
+    }
+
+    pub fn to_owned_slice(c: *PrintInfoCollector, gpa: Allocator) ![]const PrintInfo {
+        if (c.mask.count() != c.mask.bit_length)
+            return error.Discontiguous;
+
+        return c.list.toOwnedSlice(gpa);
+    }
+};
 
 pub const PrintInfo = struct {
     instructions: []const Instruction,
@@ -330,7 +443,6 @@ pub const PrintInfo = struct {
                             const wire_bits = @divCeil(ti.bits, 8) * 8;
                             const WireInt = @Int(ti.signedness, wire_bits);
                             const wire_int: WireInt = @intCast(args[idx]);
-                            std.log.info("sending {}, bits={} wire_bits={}", .{ wire_int, ti.bits, wire_bits });
                             try w.writeInt(WireInt, wire_int, .little);
                         },
                         .float => {
@@ -589,6 +701,9 @@ fn register(comptime print_info: PrintInfo) u32 {
             @setEvalBranchQuota(config.eval_branch_quota);
             var buf: [config.print_info_size_max]u8 = undefined;
             var writer: std.Io.Writer = .fixed(&buf);
+            if (builtin.object_format == .macho)
+                writer.writeByte('\x01') catch unreachable;
+
             std.json.Stringify.value(print_info, .{}, &writer) catch unreachable;
             // Not sure if this will copy it right at comptime.
             const copy = writer.buffered().*;

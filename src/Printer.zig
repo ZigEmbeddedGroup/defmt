@@ -4,7 +4,7 @@ lookup: []const PrintInfo,
 /// Process a single record, flushes the writer.
 pub fn process_record(p: *Printer, w: *std.Io.Writer) !void {
     const id = try p.reader.takeLeb128(u32);
-    log.info("read id: {}", .{id});
+    log.info("read id: 0x{X}", .{id});
     if (id >= p.lookup.len)
         return error.InvalidID;
 
@@ -71,7 +71,7 @@ pub fn format_stream(
                             'e' => .{ .scientific, .lower },
                             'E' => .{ .scientific, .upper },
                             else => {
-                                std.log.err("float fmt: {c}", .{specifier_arg[0]});
+                                log.err("float fmt: {c}", .{specifier_arg[0]});
                                 @panic("TODO: float fmt");
                             },
                         },
@@ -145,13 +145,10 @@ fn print_int(
             if (type_info.signedness == signedness and type_info.bits == bits) {
                 const wire_bits = @divCeil(bits, 8) * 8;
                 const WireInt = @Int(signedness, wire_bits);
-
-                std.log.info("reader: {}", .{reader.end});
                 const value = reader.takeInt(WireInt, .little) catch |err| {
-                    std.log.err("failed takeInt: signedness={} bits={} wire_bits={}", .{ signedness, bits, wire_bits });
+                    log.err("failed takeInt: signedness={} bits={} wire_bits={}", .{ signedness, bits, wire_bits });
                     return err;
                 };
-                std.log.info("just read: {}", .{value});
 
                 try w.printInt(@as(@Int(signedness, bits), @truncate(value)), base, num_options.case, options);
                 return;
