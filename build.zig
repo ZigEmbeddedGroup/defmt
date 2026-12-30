@@ -26,7 +26,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const std_format_mode = b.option(StdFormatMode, "std_format_mode", "") orelse .disabled;
-    const section_name = b.option([]const u8, "section_name", "") orelse "microzig_defmt";
+    const section_name = b.option([]const u8, "section_name", "") orelse "mz_defmt";
     const print_info_size_max = b.option(u32, "print_info_size_max", "") orelse (4 * 1024 * 1024);
     const eval_branch_quota = b.option(u32, "eval_branch_quota", "") orelse 100_000;
 
@@ -72,7 +72,7 @@ pub fn build(b: *std.Build) void {
         .name = "example_printer",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/example/printer.zig"),
-            .target = target,
+            .target = b.graph.host,
             .optimize = .Debug,
             .imports = &.{
                 .{ .name = "defmt", .module = defmt },
@@ -82,7 +82,12 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(example_printer);
 
     const example_printer_run = b.addRunArtifact(example_printer);
-    example_printer_run.addArtifactArg(example_app);
+
+    if (target.result.os.tag == .windows)
+        example_printer_run.addFileArg(example_app.getEmittedPdb())
+    else
+        example_printer_run.addArtifactArg(example_app);
+
     integration_test.dependOn(&example_printer_run.step);
     integration_test.dependOn(b.getInstallStep());
 }

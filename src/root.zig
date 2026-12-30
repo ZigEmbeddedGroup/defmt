@@ -16,6 +16,9 @@ const section = switch (builtin.object_format) {
         var end_sym: u8 = 0;
 
         const name = config.section_name ++ "$M";
+
+        // Can't add an offset to this symbol because it's considered runtime,
+        // as it's determined by the linker
         const start: *const anyopaque = @ptrCast(&start_sym);
         const end: *const anyopaque = @ptrCast(&end_sym);
 
@@ -249,7 +252,12 @@ fn lookup_from_elf(
 
 /// Works for any of the supported linking formats, will determine which it is
 /// at runtime.
-pub fn lookup_from_file(aa: Allocator, io: std.Io, file: std.Io.File) ![]const PrintInfo {
+pub fn lookup_from_file(
+    aa: Allocator,
+    io: std.Io,
+    file: std.Io.File,
+    defmt_section_name: []const u8,
+) ![]const PrintInfo {
     const stat = try file.stat(io);
     var map: std.Io.File.MemoryMap = try .create(io, file, .{
         .len = stat.size,
@@ -259,8 +267,6 @@ pub fn lookup_from_file(aa: Allocator, io: std.Io, file: std.Io.File) ![]const P
         },
     });
     defer map.destroy(io);
-
-    const defmt_section_name: []const u8 = "microzig_defmt";
 
     const ident: *const std.elf.Ident = @ptrCast(map.memory.ptr);
     if (std.mem.eql(u8, &ident.magic, std.elf.MAGIC))
@@ -274,10 +280,160 @@ pub fn lookup_from_file(aa: Allocator, io: std.Io, file: std.Io.File) ![]const P
     if (mach_header.magic == std.macho.MH_MAGIC_64)
         return lookup_from_macho(aa, map, defmt_section_name);
 
+    const super_block: *const std.pdb.SuperBlock = @ptrCast(map.memory.ptr);
+    if (std.mem.eql(u8, &super_block.file_magic, std.pdb.SuperBlock.expect_magic))
+        return lookup_from_pdb(aa, map, defmt_section_name);
+
     return error.InvalidLinkFormat;
 }
 
-fn lookup_from_macho(aa: Allocator, map: std.Io.File.MemoryMap, defmt_section_name: []const u8) ![]const PrintInfo {
+fn lookup_from_pdb(
+    aa: Allocator,
+    map: std.Io.File.MemoryMap,
+    defmt_section_name: []const u8,
+) ![]const PrintInfo {
+    const sb: *const std.pdb.SuperBlock = @ptrCast(map.memory.ptr);
+
+    const stream_dir: MSF_Stream = .stream_directory(map, sb);
+    const dbi: MSF_Stream = .lookup(map, &stream_dir, .dbi);
+    const dbi_header: *const std.pdb.DbiStreamHeader = @ptrCast(@alignCast(&map.memory[dbi.offset()]));
+
+    const public: MSF_Stream = .lookup(map, &stream_dir, @fromBackingInt(dbi_header.public_stream_index));
+    const psi: *const PublicSymbolIndexStreamHeader = @ptrCast(@alignCast(&map.memory[public.offset()]));
+    const public_addr_table_offset = public.offset() + @sizeOf(PublicSymbolIndexStreamHeader) + psi.hash_table_information_bytes_size;
+    const public_addr_table_ptr: [*]const u32 = @ptrCast(@alignCast(&map.memory[public_addr_table_offset]));
+    const public_addr_table: []const u32 = public_addr_table_ptr[0 .. psi.address_map_byte_size / @sizeOf(u32)];
+
+    const symbols: MSF_Stream = .lookup(map, &stream_dir, @fromBackingInt(dbi_header.sym_record_stream));
+    const chunk = try symbols.contiguous(aa, map);
+
+    var collector: PrintInfoCollector = .empty;
+    defer collector.deinit(aa);
+
+    const start_marker = try aa.print("__start_{s}", .{defmt_section_name});
+    var section_id: ?u16 = null;
+    for (public_addr_table) |offset| {
+        const sym: *align(1) const CodeviewPublicSymbol = @ptrCast(@alignCast(&chunk[offset]));
+        const name = std.mem.span(sym.name());
+        if (section_id) |sid| {
+            if (sym.section_id == sid and name.len > 0 and name[0] == '{') {
+                const print_info = try std.json.parseFromSliceLeaky(PrintInfo, aa, name, .{
+                    .allocate = .alloc_always,
+                });
+
+                // We need to subtract a byte on COFF because its start marker takes up
+                // a byte
+                try collector.add(aa, sym.offset_in_section - 1, print_info);
+            }
+        } else if (std.mem.eql(u8, name, start_marker)) {
+            section_id = sym.section_id;
+        }
+    }
+
+    return collector.to_owned_slice(aa);
+}
+
+const PDB_StreamIndex = enum(u32) {
+    dbi = 3,
+    _,
+};
+
+const PublicSymbolIndexStreamHeader = extern struct {
+    hash_table_information_bytes_size: u32,
+    address_map_byte_size: u32,
+    number_of_thunks: u32,
+    thunk_bytes_size: u32,
+    thunk_table_section_id: u16,
+    _padding: u16,
+    thunk_table_offset_in_section: u32,
+    number_of_sections_in_thunk_section_map: u32,
+};
+
+const CodeviewPublicSymbol = packed struct(@Int(.unsigned, 14 * 8)) {
+    header: Header,
+    flags: packed struct(u32) {
+        code: u1,
+        function: u1,
+        managed_code: u1,
+        managed_il_code: u1,
+        _reserved: u28,
+    },
+    offset_in_section: u32,
+    section_id: u16,
+
+    const Header = packed struct(u32) {
+        length: u16,
+        kind: u16,
+    };
+
+    /// Assumes you're reading directly from the mapped memory
+    fn name(s: *align(1) const CodeviewPublicSymbol) [*:0]const u8 {
+        // TODO: fix magic number for size of this struct
+        return @ptrFromInt(@intFromPtr(s) + 14);
+    }
+};
+
+const MSF_Stream = struct {
+    blocks: []const u32,
+    byte_size: u32,
+    block_size: u32,
+
+    fn stream_directory(map: std.Io.File.MemoryMap, sb: *const std.pdb.SuperBlock) MSF_Stream {
+        const listing_start = sb.block_map_addr * sb.block_size;
+        const listing_count = @divCeil(sb.num_directory_bytes, sb.block_size);
+        const stream_dir_listing_ptr: [*]const u32 = @ptrCast(@alignCast(&map.memory[listing_start]));
+        const stream_dir_listing = stream_dir_listing_ptr[0..listing_count];
+        return .{
+            .blocks = stream_dir_listing,
+            .block_size = sb.block_size,
+            .byte_size = sb.num_directory_bytes,
+        };
+    }
+
+    fn lookup(
+        map: std.Io.File.MemoryMap,
+        stream_dir: *const MSF_Stream,
+        stream_idx: PDB_StreamIndex,
+    ) MSF_Stream {
+        const stream_dir_offset = stream_dir.offset();
+        const num_streams: *const u32 = @ptrCast(@alignCast(&map.memory[stream_dir_offset]));
+        const stream_sizes_offset: usize = @sizeOf(u32) + stream_dir_offset;
+        const stream_sizes_ptr: [*]const u32 = @ptrCast(@alignCast(&map.memory[stream_sizes_offset]));
+        const stream_sizes = stream_sizes_ptr[0..num_streams.*];
+
+        var stream_blocks_offset: usize = stream_sizes_offset + (num_streams.* * @sizeOf(u32));
+        for (0..@backingInt(stream_idx)) |idx| {
+            stream_blocks_offset += @divCeil(stream_sizes[idx], stream_dir.block_size) * @sizeOf(u32);
+        }
+
+        const blocks_ptr: [*]const u32 = @ptrCast(@alignCast(&map.memory[stream_blocks_offset]));
+        return .{
+            .blocks = blocks_ptr[0..@divCeil(stream_sizes[@backingInt(stream_idx)], stream_dir.block_size)],
+            .block_size = stream_dir.block_size,
+            .byte_size = stream_sizes[@backingInt(stream_idx)],
+        };
+    }
+
+    fn offset(s: *const MSF_Stream) usize {
+        return s.blocks[0] * s.block_size;
+    }
+
+    fn contiguous(s: *const MSF_Stream, gpa: Allocator, map: std.Io.File.MemoryMap) ![]u8 {
+        var tmp: std.ArrayList(u8) = .empty;
+        for (s.blocks) |block| {
+            const block_offset = block * s.block_size;
+            try tmp.appendSlice(gpa, map.memory[block_offset .. block_offset + s.block_size]);
+        }
+
+        return tmp.toOwnedSlice(gpa);
+    }
+};
+
+fn lookup_from_macho(
+    aa: Allocator,
+    map: std.Io.File.MemoryMap,
+    defmt_section_name: []const u8,
+) ![]const PrintInfo {
     // counting starts from 1 in macho
     var sect_count: usize = 1;
     var section_start: ?u64 = null;
@@ -356,14 +512,14 @@ const PrintInfoCollector = struct {
     list: std.ArrayList(PrintInfo) = .empty,
     mask: std.bit_set.Dynamic = .{},
 
-    pub const empty: PrintInfoCollector = .{};
+    const empty: PrintInfoCollector = .{};
 
-    pub fn deinit(c: *PrintInfoCollector, gpa: Allocator) void {
+    fn deinit(c: *PrintInfoCollector, gpa: Allocator) void {
         c.list.deinit(gpa);
         c.mask.deinit(gpa);
     }
 
-    pub fn add(c: *PrintInfoCollector, gpa: Allocator, id: usize, print_info: PrintInfo) !void {
+    fn add(c: *PrintInfoCollector, gpa: Allocator, id: usize, print_info: PrintInfo) !void {
         if (id < c.mask.bit_length) {
             if (c.mask.isSet(id))
                 return error.AlreadySet;
@@ -377,7 +533,7 @@ const PrintInfoCollector = struct {
         c.list.items[id] = print_info;
     }
 
-    pub fn to_owned_slice(c: *PrintInfoCollector, gpa: Allocator) ![]const PrintInfo {
+    fn to_owned_slice(c: *PrintInfoCollector, gpa: Allocator) ![]const PrintInfo {
         if (c.mask.count() != c.mask.bit_length)
             return error.Discontiguous;
 
@@ -535,12 +691,12 @@ const Tokenizer = struct {
     fmt: []const u8,
     pos: usize,
 
-    pub const Token = union(enum) {
+    const Token = union(enum) {
         text: []const u8,
         placeholder: []const u8,
     };
 
-    pub fn next(t: *Tokenizer) !?Token {
+    fn next(t: *Tokenizer) !?Token {
         const State = enum {
             text,
             placeholder,
@@ -720,7 +876,14 @@ fn register(comptime print_info: PrintInfo) u32 {
 
     // This has to be done at runtime because we can't make comptime
     // calculations based off where the linker places things.
-    return @intCast(@intFromPtr(&Entry.byte) - @intFromPtr(section.start));
+    return @as(u32, @intCast(@intFromPtr(&Entry.byte) -
+        @intFromPtr(section.start))) -
+        // We need to subtract a byte on COFF because its start marker takes up
+        // a byte
+        switch (builtin.object_format) {
+            .coff => 1,
+            else => 0,
+        };
 }
 
 const testing = std.testing;

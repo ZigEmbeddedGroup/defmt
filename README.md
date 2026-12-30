@@ -10,9 +10,13 @@ formatting code. This is especially useful in an embedded context as it:
 NOTE: The caveats are:
 
 - The printer program must be passed the same binary that is used for the application.
-- This package only supports applications that are compiled/linked to:
-  - ELF
-  - Mach-O
+- The binary needs debug info. For Windows that means a PDB file is passed, not
+  the exe.
 
-COFF/PE and Mach-O may be possible to be used in the same way, but I've yet to
-do research on them.
+## Support
+
+This package supports applications that are compiled/linked to:
+
+- ELF
+- Mach-O
+- COFF
