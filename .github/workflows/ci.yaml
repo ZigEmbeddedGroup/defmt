@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      matrix:
+        os:
+        - ubuntu-latest
+        - macos-latest
+        - windows-latest
+        optimize:
+        - debug
+        - safe
+        - small
+        - fast
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+    - name: Setup Zig
+      uses: mlugg/setup-zig@v2
+    - name: Run CI
+      run: zig build ci -Doptimize=${{ matrix.optimize }} --summary all
