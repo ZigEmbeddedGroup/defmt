@@ -461,9 +461,6 @@ fn lookup_from_macho(
                     if (!std.mem.eql(u8, defmt_section_name, sect.sectName()))
                         continue;
 
-                    std.log.info("defmt section: {}", .{sect});
-                    std.log.info("defmt section idx: {}", .{sect_count});
-                    std.log.info("defmt section addr: 0x{X}", .{sect.addr});
                     section_idx = sect_count;
                     section_start = sect.addr;
                     break;
@@ -471,7 +468,6 @@ fn lookup_from_macho(
             },
             .SYMTAB => {
                 const segment = command.cast(std.macho.symtab_command).?;
-                std.log.info("SYMTAB segment: {}", .{segment});
                 string_table = map.memory[segment.stroff .. segment.stroff + segment.strsize];
                 symbol_table = @ptrCast(@alignCast(map.memory[segment.symoff .. segment.symoff + (segment.nsyms * @sizeOf(std.macho.nlist_64))]));
             },
@@ -1140,7 +1136,6 @@ fn test_std_format(comptime specifier: []const u8, value: anytype) !void {
     defer wire.deinit();
 
     try print_info.write(&wire.writer, args);
-    std.log.info("{s}: wrote {} bytes: {}", .{ @typeName(@TypeOf(value)), wire.writer.buffered().len, value });
     var reader: std.Io.Reader = .fixed(wire.writer.buffered());
     try Printer.format_stream(&print_info, &reader, &actual.writer);
 
