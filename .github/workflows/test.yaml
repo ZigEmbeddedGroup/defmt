@@ -23,7 +23,7 @@ jobs:
     - name: Setup Zig
       uses: mlugg/setup-zig@v2
     - name: Run Tests
-      run: zig build test
+      run: zig build test --summary all
   integration:
     name: Integration
     runs-on: ${{ matrix.os }}
@@ -39,4 +39,4 @@ jobs:
     - name: Setup Zig
       uses: mlugg/setup-zig@v2
     - name: Run Integration Test
-      run: zig build integration -Doptimize=safe
+      run: zig build integration -Doptimize=safe --summary all
