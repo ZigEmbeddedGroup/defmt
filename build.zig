@@ -84,12 +84,10 @@ pub fn build(b: *std.Build) void {
     const example_printer_run = b.addRunArtifact(example_printer);
 
     if (target.result.os.tag == .windows)
-        example_printer_run.addFileArg(example_app.getEmittedPdb())
-    else
-        example_printer_run.addArtifactArg(example_app);
+        example_printer_run.addFileArg(example_app.getEmittedPdb());
 
+    example_printer_run.addArtifactArg(example_app.getEmittedBin());
     integration_test.dependOn(&example_printer_run.step);
-    integration_test.dependOn(b.getInstallStep());
 }
 
 const std = @import("std");
