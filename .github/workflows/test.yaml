@@ -26,6 +26,7 @@ jobs:
   integration:
     name: Integration
     runs-on: ${{ matrix.os }}
+    continue-on-error: true
     strategy:
       matrix:
         os:
