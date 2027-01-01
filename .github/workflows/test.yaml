@@ -18,8 +18,26 @@ jobs:
           windows-latest,
         ]
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
       - name: Run Tests
         run: zig build test
-
+  integration:
+    name: Integration
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [
+          ubuntu-latest,
+          macos-latest,
+          windows-latest,
+        ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+      - name: Run Integration Test
+        run: zig build integration
