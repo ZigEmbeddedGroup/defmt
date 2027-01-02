@@ -41,8 +41,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .strip = false,
-        .use_llvm = true,
-        .use_lld = true,
         .imports = &.{
             .{ .name = "config", .module = config.createModule() },
         },
@@ -62,6 +60,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/example/app.zig"),
             .target = target,
             .optimize = optimize,
+            .use_llvm = true,
             .imports = &.{
                 .{ .name = "defmt", .module = defmt },
             },
