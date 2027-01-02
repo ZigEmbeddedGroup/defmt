@@ -1,0 +1,8 @@
+[INFO ] hello world
+[ERROR] comptime_int is 14
+[ERROR] comptime_float is 1.5
+[WARN ] runtime 32-bit dec: 10
+[WARN ] runtime 32-bit bin: 0b1010
+[WARN ] runtime 32-bit hex: 0xa
+[WARN ] runtime 32-bit HEX: 0xA
+[WARN ] runtime 32-bit oct: 0o12

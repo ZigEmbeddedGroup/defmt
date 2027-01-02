@@ -25,9 +25,6 @@ pub fn main(init: std.process.Init) void {
     std.log.warn("runtime 32-bit hex: 0x{x}", .{num1});
     std.log.warn("runtime 32-bit HEX: 0x{X}", .{num1});
     std.log.warn("runtime 32-bit oct: 0o{o}", .{num1});
-
-    const float1: f32 = 15.44;
-    std.log.warn("runtime f32: {}", .{float1});
 }
 
 const std = @import("std");
