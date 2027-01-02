@@ -160,8 +160,12 @@ pub const WireInfo = union(enum) {
                     .backing_int = @typeInfo(en.tag_type).int,
                 },
             },
-            else => @compileError(std.fmt.comptimePrint("Type unhandled or unsupported: {s}", .{@typeName(T)})),
+            // TODO:
+            .@"union" => .bool,
+            else => @compileError(std.fmt.comptimePrint("Type unhandled or unsupported: {s}, info: {}", .{ @typeName(T), @typeInfo(T) })),
         };
+
+        //@compileLog(std.fmt.comptimePrint("{s} -> {}", .{ @typeName(T), ret }));
 
         return ret;
     }
@@ -461,9 +465,6 @@ fn lookup_from_macho(
                     if (!std.mem.eql(u8, defmt_section_name, sect.sectName()))
                         continue;
 
-                    std.log.info("defmt section: {}", .{sect});
-                    std.log.info("defmt section idx: {}", .{sect_count});
-                    std.log.info("defmt section addr: 0x{X}", .{sect.addr});
                     section_idx = sect_count;
                     section_start = sect.addr;
                     break;
@@ -471,7 +472,6 @@ fn lookup_from_macho(
             },
             .SYMTAB => {
                 const segment = command.cast(std.macho.symtab_command).?;
-                std.log.info("SYMTAB segment: {}", .{segment});
                 string_table = map.memory[segment.stroff .. segment.stroff + segment.strsize];
                 symbol_table = @ptrCast(@alignCast(map.memory[segment.symoff .. segment.symoff + (segment.nsyms * @sizeOf(std.macho.nlist_64))]));
             },
@@ -589,30 +589,35 @@ pub const PrintInfo = struct {
         comptime var idx: usize = 0;
         inline for (print_info.instructions) |insn| switch (insn) {
             .text => {}, // The receiver will know to print.
-            .value => |value| switch (value.placeholder.arg) {
-                .none => {
-                    switch (value.wire_info) {
-                        .pointer => try w.writeUleb(@as(usize, @intFromPtr(args[idx]))),
-                        .int => {
-                            const Int = @TypeOf(args[idx]);
-                            const ti = @typeInfo(Int).int;
-                            const wire_bits = @divCeil(ti.bits, 8) * 8;
-                            const WireInt = @Int(ti.signedness, wire_bits);
-                            const wire_int: WireInt = @intCast(args[idx]);
-                            try w.writeInt(WireInt, wire_int, .little);
-                        },
-                        .float => {
-                            const Float = @TypeOf(args[idx]);
-                            const ti = @typeInfo(Float);
-                            const Int = @Int(.unsigned, ti.float.bits);
-                            try w.writeInt(Int, @bitCast(args[idx]), .little);
-                        },
-                        else => unreachable,
-                    }
-                    idx += 1;
-                },
-                .number => unreachable,
-                .named => unreachable,
+            .value => |value| {
+                switch (value.placeholder.arg) {
+                    .none => {
+                        switch (value.wire_info) {
+                            .pointer => {
+                                try w.writeLeb128(@as(usize, @intFromPtr(args[idx])));
+                            },
+                            .int => {
+                                const Int = @TypeOf(args[idx]);
+                                const ti = @typeInfo(Int).int;
+                                const wire_bits = @divCeil(ti.bits, 8) * 8;
+                                const WireInt = @Int(ti.signedness, wire_bits);
+                                const wire_int: WireInt = @intCast(args[idx]);
+                                try w.writeInt(WireInt, wire_int, .little);
+                            },
+                            .float => {
+                                const Float = @TypeOf(args[idx]);
+                                const ti = @typeInfo(Float);
+                                const Int = @Int(.unsigned, ti.float.bits);
+                                try w.writeInt(Int, @bitCast(args[idx]), .little);
+                            },
+                            else => unreachable,
+                        }
+
+                        idx += 1;
+                    },
+                    .number => unreachable,
+                    .named => unreachable,
+                }
             },
         };
 
@@ -622,18 +627,21 @@ pub const PrintInfo = struct {
     fn parse_placeholders(
         comptime tokens: []const Tokenizer.Token,
         comptime Args: type,
-        cis: []const comptime_int,
-        cfs: []const comptime_float,
+        comptime cis: []const comptime_int,
+        comptime cfs: []const comptime_float,
     ) []const Instruction {
         var insns: [tokens.len]Instruction = undefined;
 
         var ci_idx: usize = 0;
         var cf_idx: usize = 0;
-        const idx: usize = 0;
-        for (tokens, &insns) |token, *insn|
+        var idx: usize = 0;
+        for (tokens, &insns) |token, *insn| {
             insn.* = switch (token) {
-                .text => |text| .{ .text = text },
+                .text => |text| blk: {
+                    break :blk .{ .text = text };
+                },
                 .placeholder => |str| blk: {
+                    defer idx += 1;
                     const FieldType = @typeInfo(Args).@"struct".field_types[idx];
                     break :blk switch (@typeInfo(FieldType)) {
                         .comptime_int => inner: {
@@ -650,15 +658,21 @@ pub const PrintInfo = struct {
                                 .text = text,
                             };
                         },
-                        else => .{
-                            .value = .{
-                                .placeholder = .parse(str),
-                                .wire_info = .from(FieldType),
-                            },
+                        else => wire_info: {
+                            const wire_info: WireInfo = .from(FieldType);
+                            break :wire_info .{
+                                .value = .{
+                                    .placeholder = .parse(str),
+                                    .wire_info = wire_info,
+                                },
+                            };
                         },
                     };
                 },
             };
+        }
+
+        assert(idx == @typeInfo(Args).@"struct".field_types.len);
 
         const insns_copy = insns;
         return &insns_copy;
@@ -846,7 +860,7 @@ pub fn print(
 }
 
 fn write_record(w: *std.Io.Writer, id: usize, comptime print_info: PrintInfo, args: anytype) !void {
-    try w.writeUleb128(id);
+    try w.writeLeb128(id);
     try print_info.write(w, args);
 }
 
@@ -1038,6 +1052,135 @@ test "print_info: empty curly" {
     try testing.expectEqualStrings("2", print_info.instructions[0].text);
 }
 
+fn expect_placeholder(expected: std.fmt.Placeholder, actual: std.fmt.Placeholder) !void {
+    try testing.expectEqualStrings(expected.specifier_arg, actual.specifier_arg);
+    try testing.expectEqual(expected.fill, actual.fill);
+    try testing.expectEqual(expected.alignment, actual.alignment);
+    try testing.expectEqual(expected.arg, actual.arg);
+    try testing.expectEqual(expected.width, actual.width);
+    try testing.expectEqual(expected.precision, actual.precision);
+}
+
+fn expect_wire_info(expected: WireInfo, actual: WireInfo) !void {
+    const Tag = std.meta.Tag(WireInfo);
+
+    const expected_tag: Tag = expected;
+    const actual_tag: Tag = actual;
+    try testing.expectEqual(expected_tag, actual_tag);
+
+    switch (expected) {
+        .bool => try testing.expectEqual(expected.bool, actual.bool),
+        .pointer => {
+            try testing.expectEqual(expected.pointer.size, actual.pointer.size);
+            try testing.expectEqualStrings(expected.pointer.pointee_typename, actual.pointer.pointee_typename);
+        },
+        .int => {
+            try testing.expectEqual(expected.int.signedness, actual.int.signedness);
+            try testing.expectEqual(expected.int.bits, actual.int.bits);
+        },
+        .float => @panic("TODO"),
+        .repeated => try expect_wire_info(expected.repeated.*, actual.repeated.*),
+        .@"struct" => @panic("TODO"),
+        .@"union" => @panic("TODO"),
+        .optional => @panic("TODO"),
+        .@"enum" => @panic("TODO"),
+        .stream => @panic("TODO"),
+    }
+}
+
+fn expect_insn(expected: PrintInfo.Instruction, actual: PrintInfo.Instruction) !void {
+    const Tag = std.meta.Tag(PrintInfo.Instruction);
+
+    const expected_tag: Tag = expected;
+    const actual_tag: Tag = actual;
+    try testing.expectEqual(expected_tag, actual_tag);
+
+    switch (expected) {
+        .text => try testing.expectEqualStrings(expected.text, actual.text),
+        .value => {
+            try expect_placeholder(expected.value.placeholder, actual.value.placeholder);
+            try expect_wire_info(expected.value.wire_info, actual.value.wire_info);
+        },
+    }
+}
+
+test "print_info: pointer" {
+    var i: u32 = 5;
+    const print_info: PrintInfo = comptime .generate("{*}", @TypeOf(.{&i}), &.{}, &.{}, .{});
+    try testing.expectEqual(1, print_info.instructions.len);
+    try expect_insn(.{
+        .value = .{
+            .placeholder = .{
+                .specifier_arg = "*",
+                .fill = ' ',
+                .alignment = .right,
+                .arg = .none,
+                .width = .none,
+                .precision = .none,
+            },
+            .wire_info = .{
+                .pointer = .{
+                    .size = .one,
+                    .pointee_typename = "*u32",
+                },
+            },
+        },
+    }, print_info.instructions[0]);
+}
+
+test "print_info: debug build repro" {
+    const memory: []align(std.heap.page_size_min) u8 = undefined;
+    const e: error{OutOfMemory} = error.OutOfMemory;
+    const print_info: PrintInfo = comptime .generate("failed to unmap {d} bytes at {*}: {t}", @TypeOf(.{ memory.len, memory.ptr, e }), &.{}, &.{}, .{});
+    try testing.expectEqual(6, print_info.instructions.len);
+    try expect_insn(.{ .text = "failed to unmap " }, print_info.instructions[0]);
+    try expect_insn(.{ .value = .{
+        .placeholder = .{
+            .specifier_arg = "d",
+            .fill = ' ',
+            .alignment = .right,
+            .arg = .none,
+            .width = .none,
+            .precision = .none,
+        },
+        .wire_info = .{
+            .int = .{
+                .signedness = .unsigned,
+                .bits = @bitSizeOf(usize),
+            },
+        },
+    } }, print_info.instructions[1]);
+    try expect_insn(.{ .text = " bytes at " }, print_info.instructions[2]);
+    try expect_insn(.{ .value = .{
+        .placeholder = .{
+            .specifier_arg = "*",
+            .fill = ' ',
+            .alignment = .right,
+            .arg = .none,
+            .width = .none,
+            .precision = .none,
+        },
+        .wire_info = .{
+            .pointer = .{
+                .size = .many,
+                .pointee_typename = std.fmt.comptimePrint("[*]align({}) u8", .{std.heap.page_size_min}),
+            },
+        },
+    } }, print_info.instructions[3]);
+    try expect_insn(.{ .text = ": " }, print_info.instructions[4]);
+    try expect_insn(.{ .value = .{
+        .placeholder = .{
+            .specifier_arg = "t",
+            .fill = ' ',
+            .alignment = .right,
+            .arg = .none,
+            .width = .none,
+            .precision = .none,
+        },
+        .wire_info = .string,
+    } }, print_info.instructions[5]);
+}
+
 test "Printer: static text ellision" {
     // The point of this test is to demonstrate that fixed text within a print
     // statement will not be communicated over the wire, yet is still printed by
@@ -1140,7 +1283,6 @@ fn test_std_format(comptime specifier: []const u8, value: anytype) !void {
     defer wire.deinit();
 
     try print_info.write(&wire.writer, args);
-    std.log.info("{s}: wrote {} bytes: {}", .{ @typeName(@TypeOf(value)), wire.writer.buffered().len, value });
     var reader: std.Io.Reader = .fixed(wire.writer.buffered());
     try Printer.format_stream(&print_info, &reader, &actual.writer);
 
@@ -1227,6 +1369,8 @@ fn fuzz_print_int(_: void, smith: *std.testing.Smith) !void {
         },
     }
 }
+
+test "snapshot" {}
 
 test {
     _ = Printer;

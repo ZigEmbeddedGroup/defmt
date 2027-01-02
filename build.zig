@@ -46,12 +46,12 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const unit_tests = b.addTest(.{
+    const unit_test = b.addTest(.{
         .root_module = defmt,
     });
-    const unit_tests_run = b.addRunArtifact(unit_tests);
+    const unit_test_run = b.addRunArtifact(unit_test);
     const test_step = b.step("test", "");
-    test_step.dependOn(&unit_tests_run.step);
+    test_step.dependOn(&unit_test_run.step);
 
     const integration_test = b.step("integration", "");
     const example_app = b.addExecutable(.{
@@ -65,6 +65,7 @@ pub fn build(b: *std.Build) void {
             },
             .strip = false,
         }),
+        .use_llvm = true,
     });
     b.installArtifact(example_app);
 
@@ -84,12 +85,32 @@ pub fn build(b: *std.Build) void {
     const example_printer_run = b.addRunArtifact(example_printer);
 
     if (target.result.os.tag == .windows)
-        example_printer_run.addFileArg(example_app.getEmittedPdb())
-    else
-        example_printer_run.addArtifactArg(example_app);
+        example_printer_run.addFileArg(example_app.getEmittedPdb());
 
+    example_printer_run.addFileArg(example_app.getEmittedBin());
     integration_test.dependOn(&example_printer_run.step);
-    integration_test.dependOn(b.getInstallStep());
+
+    const test_config = b.addOptions();
+    test_config.addOptionPath("integration_stdout", example_printer_run.captureStdOut(.{}));
+
+    const snapshot = b.createModule(.{
+        .root_source_file = b.path("src/snapshot.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = false,
+        .imports = &.{
+            .{ .name = "config", .module = test_config.createModule() },
+        },
+    });
+
+    const snapshot_test = b.addTest(.{
+        .root_module = snapshot,
+    });
+
+    const ci_step = b.step("ci", "");
+    ci_step.dependOn(integration_test);
+    ci_step.dependOn(test_step);
+    ci_step.dependOn(&snapshot_test.step);
 }
 
 const std = @import("std");

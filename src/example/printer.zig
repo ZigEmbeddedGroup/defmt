@@ -7,9 +7,19 @@ pub fn main(init: std.process.Init) !void {
     const file = try std.Io.Dir.cwd().openFile(io, args[1], .{});
     defer file.close(io);
 
+    const exe_path = if (builtin.os.tag == .windows)
+        args[2]
+    else
+        args[1];
+
     const lookup = try defmt.lookup_from_file(aa, io, file, "mz_defmt");
+    if (lookup.len == 0) {
+        std.log.err("Failed to get any print info", .{});
+        return error.NoPrintInfo;
+    }
+
     var child = try std.process.spawn(io, .{
-        .argv = &.{args[1]},
+        .argv = &.{exe_path},
         .stderr = .pipe,
     });
 
@@ -38,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 const defmt = @import("defmt");
+const builtin = @import("builtin");
 
 const std = @import("std");
 const elf = std.elf;

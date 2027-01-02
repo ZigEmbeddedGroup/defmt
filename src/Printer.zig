@@ -4,9 +4,10 @@ lookup: []const PrintInfo,
 /// Process a single record, flushes the writer.
 pub fn process_record(p: *Printer, w: *std.Io.Writer) !void {
     const id = try p.reader.takeLeb128(u32);
-    log.info("read id: 0x{X}", .{id});
-    if (id >= p.lookup.len)
+    if (id >= p.lookup.len) {
+        std.log.err("Invalid ID: {}, max is {}", .{ id, p.lookup.len - 1 });
         return error.InvalidID;
+    }
 
     try format_stream(&p.lookup[id], p.reader, w);
 }
@@ -27,7 +28,7 @@ pub fn format_stream(
         try w.writeAll(level_str);
     }
 
-    if (print_info.scope) |scope|
+    if (print_info.scope) |scope| if (!std.mem.eql(u8, scope, "default"))
         try w.print("({s}) ", .{scope});
 
     for (print_info.instructions) |insn| {
