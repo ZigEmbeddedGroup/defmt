@@ -13,6 +13,11 @@ pub fn main(init: std.process.Init) !void {
         args[1];
 
     const lookup = try defmt.lookup_from_file(aa, io, file, "mz_defmt");
+    if (lookup.len == 0) {
+        std.log.err("Failed to get any print info", .{});
+        return error.NoPrintInfo;
+    }
+
     var child = try std.process.spawn(io, .{
         .argv = &.{exe_path},
         .stderr = .pipe,
