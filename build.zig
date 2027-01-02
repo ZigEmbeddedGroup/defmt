@@ -60,12 +60,12 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/example/app.zig"),
             .target = target,
             .optimize = optimize,
-            .use_llvm = true,
             .imports = &.{
                 .{ .name = "defmt", .module = defmt },
             },
             .strip = false,
         }),
+        .use_llvm = true,
     });
     b.installArtifact(example_app);
 
