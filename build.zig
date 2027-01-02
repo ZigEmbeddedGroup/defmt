@@ -41,6 +41,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .strip = false,
+        .use_llvm = true,
+        .use_lld = true,
         .imports = &.{
             .{ .name = "config", .module = config.createModule() },
         },
